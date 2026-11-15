@@ -1,5 +1,8 @@
 // GUI 子系统：不弹控制台窗口。CLI 动作时在 windows_main 内附着父进程控制台以输出。
 #![cfg_attr(windows, windows_subsystem = "windows")]
+// 非 Windows 宿主只为跑纯逻辑单测（见 Cargo.toml）：Windows 专用入口不参与编译，
+// 这些纯逻辑函数在 host 上无调用方，属预期，不是死代码。
+#![cfg_attr(not(windows), allow(dead_code))]
 
 mod cli;
 mod deploy;

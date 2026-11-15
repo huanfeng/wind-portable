@@ -14,6 +14,12 @@ fn main() {
     }
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
 
+    // 静态 CRT（crt-static）+ 调试信息时，lld-link 找不到微软 libcmt.lib 对应的 pdb，
+    // 每个 CRT 对象一条 LNK4099，刷屏且无可操作项；只是缺调试符号，不影响产物，故屏蔽。
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg=/IGNORE:4099");
+    }
+
     // 版本优先级: WIND_APP_VERSION(WindInput 打包脚本/CI 从 docs/VERSION 注入)
     //           > {manifest}/../docs/VERSION 文件 > CARGO_PKG_VERSION。
     // 注: 本仓是独立 sibling, {manifest}/../docs/VERSION 通常不指向 WindInput/docs/VERSION
