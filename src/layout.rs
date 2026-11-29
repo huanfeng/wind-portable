@@ -30,8 +30,13 @@ pub struct PortableConfig {
     pub service_exe: PathBuf,
     /// 设置程序绝对路径（可能尚不存在，取约定位置）。
     pub setting_exe: PathBuf,
-    /// TSF x64 DLL 路径（不存在则 None）。
+    /// 注册用的 TSF 64 位 DLL 路径（不存在则 None）。x64 包是 x64 实现本体；
+    /// ARM64 包是 ARM64X 转发器，实现在同目录的 `tsf_dll_arm64` / `tsf_dll_x64`。
     pub tsf_dll: Option<PathBuf>,
+    /// ARM64 包的 ARM64 实现（`wind_tsf_arm64.dll`，与转发器同目录；x64/x86 包恒为 None）。
+    pub tsf_dll_arm64: Option<PathBuf>,
+    /// ARM64 包的 x64 实现（`wind_tsf_x64.dll`，与转发器同目录；x64/x86 包恒为 None）。
+    pub tsf_dll_x64: Option<PathBuf>,
     /// TSF x86 DLL 路径（不存在则 None）。
     pub tsf_dll_x86: Option<PathBuf>,
     /// 是否把 TSF DLL 部署进系统目录（`system_deploy` 标记存在即开启，**默认关**）。
@@ -41,6 +46,16 @@ pub struct PortableConfig {
     /// 当前托盘用纯色图标。
     #[allow(dead_code)]
     pub icon_path: Option<PathBuf>,
+}
+
+impl PortableConfig {
+    /// 转发器需要的实现 DLL（存在的那些）。非空即 ARM64 包形态。
+    pub fn tsf_impl_dlls(&self) -> Vec<&Path> {
+        [&self.tsf_dll_arm64, &self.tsf_dll_x64]
+            .into_iter()
+            .filter_map(|p| p.as_deref())
+            .collect()
+    }
 }
 
 /// 用当前进程位置 + 工作目录探测便携布局。
@@ -67,6 +82,16 @@ pub fn detect_from(variant: &Variant, candidates: &[PathBuf]) -> Result<Portable
             .unwrap_or_else(|| root.join(&variant.setting_name));
         let tsf_dll = first_existing(&build_candidates(root, &variant.dll_name));
         let tsf_dll_x86 = first_existing(&build_candidates(root, &variant.dll_name_x86));
+        // 实现 DLL 只认转发器所在目录：转发器按自身目录找它们，别处的同名文件没有意义。
+        let sibling = |name: &str| {
+            tsf_dll
+                .as_deref()
+                .and_then(Path::parent)
+                .map(|d| d.join(name))
+                .filter(|p| p.is_file())
+        };
+        let tsf_dll_arm64 = sibling(&variant.dll_name_arm64);
+        let tsf_dll_x64 = sibling(&variant.dll_name_x64);
         let icon_path = first_existing(&[
             root.join("wind_portable")
                 .join("res")
@@ -83,6 +108,8 @@ pub fn detect_from(variant: &Variant, candidates: &[PathBuf]) -> Result<Portable
             setting_exe: setting,
             tsf_dll,
             tsf_dll_x86,
+            tsf_dll_arm64,
+            tsf_dll_x64,
             system_deploy: variant::has_system_deploy_marker_in(root),
             icon_path,
         });
@@ -240,6 +267,65 @@ mod tests {
             cfg.system_deploy,
             "有 system_deploy 标记时应开启系统目录部署"
         );
+    }
+
+    /// ARM64 包：转发器同目录的 arm64/x64 实现各占一个槽位，dev 变体认 `_dev` 名。
+    #[test]
+    fn detect_finds_arm64_impl_slots_next_to_forwarder() {
+        for (is_dev, sfx) in [(false, ""), (true, "_dev")] {
+            let v = Variant::new(is_dev);
+            let root = tempdir();
+            std::fs::write(root.join(format!("wind_input{sfx}.exe")), b"x").unwrap();
+            for n in [
+                format!("wind_tsf{sfx}.dll"),
+                format!("wind_tsf_arm64{sfx}.dll"),
+                format!("wind_tsf_x64{sfx}.dll"),
+            ] {
+                std::fs::write(root.join(n), b"x").unwrap();
+            }
+            let cfg = detect_from(&v, std::slice::from_ref(&root)).unwrap();
+            assert_eq!(cfg.tsf_dll, Some(root.join(format!("wind_tsf{sfx}.dll"))));
+            assert_eq!(
+                cfg.tsf_dll_arm64,
+                Some(root.join(format!("wind_tsf_arm64{sfx}.dll")))
+            );
+            assert_eq!(
+                cfg.tsf_dll_x64,
+                Some(root.join(format!("wind_tsf_x64{sfx}.dll")))
+            );
+            assert_eq!(cfg.tsf_impl_dlls().len(), 2);
+        }
+    }
+
+    /// x64 包没有实现槽位：行为与引入 ARM64 前一致；dev 包不认 release 名的实现。
+    #[test]
+    fn x64_pack_has_no_impl_slots() {
+        let v = Variant::new(false);
+        let root = tempdir();
+        std::fs::write(root.join("wind_input.exe"), b"x").unwrap();
+        std::fs::write(root.join("wind_tsf.dll"), b"x").unwrap();
+        let cfg = detect_from(&v, std::slice::from_ref(&root)).unwrap();
+        assert!(cfg.tsf_dll_arm64.is_none() && cfg.tsf_dll_x64.is_none());
+        assert!(cfg.tsf_impl_dlls().is_empty());
+
+        // dev 实现名在 release 变体下不算槽位
+        std::fs::write(root.join("wind_tsf_arm64_dev.dll"), b"x").unwrap();
+        let cfg = detect_from(&v, std::slice::from_ref(&root)).unwrap();
+        assert!(cfg.tsf_dll_arm64.is_none());
+    }
+
+    /// 实现 DLL 不在转发器目录（散落在别的候选目录）时不认。
+    #[test]
+    fn impl_in_other_dir_is_ignored() {
+        let v = Variant::new(false);
+        let root = tempdir();
+        std::fs::write(root.join("wind_input.exe"), b"x").unwrap();
+        std::fs::create_dir_all(root.join("build")).unwrap();
+        std::fs::write(root.join("build").join("wind_tsf.dll"), b"x").unwrap();
+        std::fs::write(root.join("wind_tsf_arm64.dll"), b"x").unwrap();
+        let cfg = detect_from(&v, std::slice::from_ref(&root)).unwrap();
+        assert_eq!(cfg.tsf_dll, Some(root.join("build").join("wind_tsf.dll")));
+        assert!(cfg.tsf_dll_arm64.is_none());
     }
 
     #[test]

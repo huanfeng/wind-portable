@@ -19,6 +19,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 
+use crate::deploy_plan::{plan_system_deploy, system_file_path, system_impl_copies};
 use crate::layout::PortableConfig;
 use crate::variant::{has_portable_marker_in, Variant};
 
@@ -61,18 +62,16 @@ pub fn unregister(cfg: &PortableConfig, variant: &Variant) -> Result<()> {
 /// 权限、本就往 HKLM 写 COM 注册，「不碰系统目录」并不是它与安装版真正的分界线；
 /// 两边行为一致，才不会出现「安装版游戏里能打字、便携版不能」这种没道理的差别。
 fn system_dll_path(variant: &Variant, x86: bool) -> PathBuf {
-    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-    let root = if x86 { "SysWOW64" } else { "System32" };
     let name = if x86 {
         &variant.dll_name_x86
     } else {
         &variant.dll_name
     };
-    Path::new(&sysroot)
-        .join(root)
-        .join("IME")
-        .join(variant.app_name)
-        .join(name)
+    system_file_path(&system_root(), variant, name, x86)
+}
+
+fn system_root() -> PathBuf {
+    PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string()))
 }
 
 /// 应用注册表键 `HKLM\Software\<app_name>`——存 `InstallDir`，与安装版同一个键。
@@ -91,14 +90,16 @@ fn registered_install_dir(variant: &Variant) -> Option<String> {
     .filter(|s| !s.is_empty())
 }
 
-/// 复制到系统目录 → 授予 AppContainer 读权限 → 对**系统副本** regsvr32。
+/// 按计划复制到系统目录 → 授予 AppContainer 读权限 → 对**系统副本** regsvr32。
 ///
 /// 授权与注册都针对系统副本：`DllRegisterServer` 用 `GetModuleFileName` 取被加载模块
 /// 的路径写进 `InprocServer32`，对哪个副本跑 regsvr32 就指向哪个副本。
-fn deploy_and_register(src: &Path, dst: &Path, x86: bool) -> Result<()> {
-    copy_to_system_dir(src, dst)?;
-    grant_app_packages_access(dst);
-    regsvr32(dst, x86, false)
+fn deploy_and_register(copies: &[(PathBuf, PathBuf)], register: &Path, x86: bool) -> Result<()> {
+    for (src, dst) in copies {
+        copy_to_system_dir(src, dst)?;
+        grant_app_packages_access(dst);
+    }
+    regsvr32(register, x86, false)
 }
 
 /// 复制到系统目录；旧副本被加载锁住时改名让路再复制。
@@ -176,16 +177,21 @@ pub fn register_direct(cfg: &PortableConfig, variant: &Variant) -> Result<()> {
             );
         }
 
-        deploy_and_register(dll, &system_dll_path(variant, false), false)?;
+        let plan = plan_system_deploy(&system_root(), cfg, variant)
+            .ok_or_else(|| anyhow!("未找到 TSF DLL，请先构建 {}", variant.dll_name))?;
+        deploy_and_register(&plan.copies, &plan.register, false)?;
 
-        if let Some(x86) = cfg.tsf_dll_x86.as_deref() {
+        if let Some((src, dst)) = plan.x86 {
             // x86 失败不致命（部分系统无 WOW64）
-            let _ = deploy_and_register(x86, &system_dll_path(variant, true), true);
+            let _ = deploy_and_register(&[(src, dst.clone())], &dst, true);
         }
     } else {
         // 默认：就地注册。DLL 留在便携目录，`GetModuleFileName` 推得出便携根，
         // wind_tsf 的 `_ResolveAppBaseDir` 回退到模块路径即可定位，无需写 InstallDir。
         grant_app_packages_access(dll);
+        for imp in cfg.tsf_impl_dlls() {
+            grant_app_packages_access(imp);
+        }
         regsvr32(dll, false, false)?;
 
         if let Some(x86) = cfg.tsf_dll_x86.as_deref() {
@@ -214,6 +220,10 @@ pub fn unregister_direct(cfg: &PortableConfig, variant: &Variant) {
                 let _ = regsvr32(&sys, x86, true);
                 let _ = std::fs::remove_file(&sys);
             }
+        }
+        // ARM64 包的实现 DLL：必须在转发器反注册之后再删（regsvr32 /u 要经转发器进到实现）。
+        for imp in system_impl_copies(&system_root(), variant) {
+            let _ = std::fs::remove_file(&imp);
         }
         // 收掉自建子目录。`remove_dir` 只删空目录——另一架构的副本还在（或删不掉）时
         // 自然失败，正是需要的语义。

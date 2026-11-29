@@ -6,6 +6,7 @@
 
 mod cli;
 mod deploy;
+mod deploy_plan;
 mod layout;
 mod rpc;
 mod variant;

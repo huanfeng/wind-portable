@@ -86,6 +86,10 @@ pub struct Variant {
     pub dll_name: String,
     /// TSF x86 DLL 名，如 `wind_tsf_x86.dll`。
     pub dll_name_x86: String,
+    /// ARM64 包的 ARM64 实现 DLL 名，如 `wind_tsf_arm64.dll`。此时 `dll_name` 是 ARM64X 转发器。
+    pub dll_name_arm64: String,
+    /// ARM64 包的 x64 实现 DLL 名，如 `wind_tsf_x64.dll`。
+    pub dll_name_x64: String,
     /// RPC 控制管道后缀（端点为 `\\.\pipe\wind_input{suffix}_ctrl`）。
     pub pipe_suffix: String,
     /// 单实例 Mutex 名。
@@ -110,6 +114,8 @@ impl Variant {
             setting_name: format!("wind_setting{suffix}.exe"),
             dll_name: format!("wind_tsf{suffix}.dll"),
             dll_name_x86: format!("wind_tsf_x86{suffix}.dll"),
+            dll_name_arm64: format!("wind_tsf_arm64{suffix}.dll"),
+            dll_name_x64: format!("wind_tsf_x64{suffix}.dll"),
             pipe_suffix: suffix.to_string(),
             mutex_name: format!(r"Local\WindPortableLauncher{suffix}"),
         }
@@ -162,6 +168,8 @@ mod tests {
         assert_eq!(v.setting_name, "wind_setting.exe");
         assert_eq!(v.dll_name, "wind_tsf.dll");
         assert_eq!(v.dll_name_x86, "wind_tsf_x86.dll");
+        assert_eq!(v.dll_name_arm64, "wind_tsf_arm64.dll");
+        assert_eq!(v.dll_name_x64, "wind_tsf_x64.dll");
         assert_eq!(v.app_name, "WindInput");
         assert_eq!(v.mutex_name, r"Local\WindPortableLauncher");
         assert_eq!(v.clsid, CLSID_RELEASE);
@@ -174,6 +182,8 @@ mod tests {
         assert_eq!(v.pipe_suffix, "_dev");
         assert_eq!(v.service_name, "wind_input_dev.exe");
         assert_eq!(v.dll_name_x86, "wind_tsf_x86_dev.dll");
+        assert_eq!(v.dll_name_arm64, "wind_tsf_arm64_dev.dll");
+        assert_eq!(v.dll_name_x64, "wind_tsf_x64_dev.dll");
         assert_eq!(v.app_name, "WindInputDev");
         assert_eq!(v.mutex_name, r"Local\WindPortableLauncher_dev");
         assert_eq!(v.clsid, CLSID_DEV);
